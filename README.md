@@ -3,6 +3,9 @@
 Downloads Red Hat OpenShift AI Self-Managed documentation from docs.redhat.com
 for offline use, and keeps it current.
 
+<img width="1192" height="295" alt="image" src="https://github.com/user-attachments/assets/c098ff8d-596c-4a3f-8e1e-58070b341512" />
+
+
 ## Install
 
 Python 3.9+ and five packages:
