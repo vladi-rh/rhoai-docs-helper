@@ -204,7 +204,8 @@ def load_config() -> dict:
 # ---------------------------------------------------------------------------
 
 SESSION = requests.Session()
-SESSION.headers.update({"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"})
+SESSION.headers.update({"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "User-Agent": "curl/8.0"})
 
 
 class SiteHealth:
