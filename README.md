@@ -84,12 +84,20 @@ Settings resolve most-specific first: a CLI flag beats the yaml, which beats
 the `DEFAULT_*` constants in the script (those apply only if the yaml is
 missing or omits a key).
 
+The configured `output_dir` is the root directory. Downloads are stored below
+the selected document-set path, for example
+`~/rhoai-docs/red_hat_ai_inference/3.5/`.
+
 ## What you get
 
 ```
 ~/rhoai-docs/
-├── manifest.json            # hashes, sizes, publication dates, history
-└── 3.5/
+├── red_hat_openshift_ai_self-managed/
+│   ├── manifest.json
+│   └── 3.5/                 # when RHOAI is selected
+├── red_hat_ai_inference/
+│   ├── manifest.json
+│   └── 3.5/                 # when RHAIIS is selected
     ├── _INDEX.md            # the docs page's own category tree
     ├── _CHANGELOG.md        # append-only: what changed, and when
     ├── release_notes.pdf

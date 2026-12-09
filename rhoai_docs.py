@@ -2912,7 +2912,8 @@ def main():
     config = load_config()
 
     fmt = args.fmt or config["format"]
-    output_dir = Path(os.path.expanduser(args.output or config["output_dir"]))
+    output_root = Path(os.path.expanduser(args.output or config["output_dir"]))
+    output_dir = output_root / DOCUMENT_SETS[DOCS]["path"]
     version_filter = args.version
 
     RUN.begin(output_dir, "check" if args.check
