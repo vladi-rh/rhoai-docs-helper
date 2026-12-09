@@ -63,7 +63,49 @@ MANIFEST_LOCK = threading.Lock()
 # Constants
 # ---------------------------------------------------------------------------
 
-BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed"
+DOCUMENT_SETS = {
+    "RHOAI": {
+        "title": "Red Hat OpenShift AI Self-Managed",
+        "base_url": "https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed",
+        "path": "red_hat_openshift_ai_self-managed",
+        "categories": [
+            "What's New", "Early Access", "Install", "Get started", "Plan",
+            "Administer", "Develop", "Train", "Evaluate", "Maintain Safety",
+            "Monitor", "Deploy",
+        ],
+    },
+    "RHAIIS": {
+        "title": "Red Hat AI Inference Server",
+        "base_url": "https://docs.redhat.com/en/documentation/red_hat_ai_inference",
+        "path": "red_hat_ai_inference",
+        "categories": [
+            "What's New", "Early Access", "Install", "Get started", "Plan",
+            "Inference Operations", "Distributed Inference Operations",
+            "Related Products", "Additional Resources",
+        ],
+    },
+}
+DEFAULT_DOCS = "RHAIIS"
+DOCS = DEFAULT_DOCS
+BASE_URL = ""
+DOCS_PATH = ""
+CATEGORY_ORDER = []
+
+
+def configure_document_set(name: str) -> None:
+    """Apply one supported documentation set to the module's runtime config."""
+    global DOCS, BASE_URL, DOCS_PATH, CATEGORY_ORDER
+    try:
+        selected = DOCUMENT_SETS[name]
+    except KeyError as exc:
+        raise ValueError(f"Unknown documentation set: {name}") from exc
+    DOCS = name
+    BASE_URL = selected["base_url"]
+    DOCS_PATH = selected["path"]
+    CATEGORY_ORDER = list(selected["categories"])
+
+
+configure_document_set(DEFAULT_DOCS)
 
 # The landing page is the site's least reliable URL: 0.4 s on a good day,
 # 27 s or a 503 on a bad one. Short limit once there is a cached list to
@@ -86,12 +128,6 @@ DEFAULT_FORMAT = "pdf"
 # compared this recently is left alone by the menu's background pass; opening
 # it still re-checks before anything is downloaded. 0 disables the skip.
 DEFAULT_RECHECK_HOURS = 1
-
-CATEGORY_ORDER = [
-    "What's New", "Early Access", "Install", "Get started", "Plan",
-    "Administer", "Develop", "Train", "Evaluate", "Maintain Safety",
-    "Monitor", "Deploy",
-]
 
 TUI_STYLE = Style([
     ("qmark",        "fg:#00aaff bold"),
@@ -703,7 +739,8 @@ def discover_from_landing(timeout: int = DISCOVERY_TIMEOUT) -> tuple[str, list[s
         raise
     HEALTH.record(resp.status_code)
     resp.raise_for_status()
-    m = re.search(r"/red_hat_openshift_ai_self-managed/([^/]+)", resp.url)
+    m = re.search(rf"/{re.escape(DOCS_PATH)}/([^/]+)", resp.url)
+    
     if not m:
         raise RuntimeError(f"Could not extract version from redirect URL: {resp.url}")
     PAGE_CACHE[resp.url] = resp.text
@@ -938,7 +975,7 @@ def discover_chapters(version: str) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
 
     link_pattern = re.compile(
-        rf"/documentation/red_hat_openshift_ai_self-managed/{re.escape(version)}/html/([^/\"' ]+)"
+        rf"/documentation/{re.escape(DOCS_PATH)}/{re.escape(version)}/html/([^/\"' ]+)"
     )
 
     category_map: dict[str, str] = {}
@@ -2137,6 +2174,25 @@ def ask_menu(message: str, choices: list, default=None,
     return question.ask()
 
 
+def choose_document_set() -> Optional[str]:
+    """Prompt for the Red Hat documentation collection used by this run."""
+    choices = [
+        questionary.Choice(
+            title=details["title"],
+            value=name,
+        )
+        for name, details in DOCUMENT_SETS.items()
+    ]
+    selected = questionary.select(
+        "Select documentation set:",
+        choices=choices,
+        default=DOCS,
+        style=TUI_STYLE,
+        instruction="(↑↓ navigate · Enter select · Esc quits)",
+    ).ask()
+    return selected
+
+
 def is_zstream_dir(name: str) -> bool:
     """3.5.1 is a frozen snapshot; 3.5 is a live version directory."""
     return bool(re.fullmatch(r"\d+\.\d+\.\d+", name))
@@ -2840,21 +2896,30 @@ def parse_args():
                    help="Re-probe every candidate version URL instead of "
                         "reusing the cached list (slow: docs.redhat.com "
                         "throttles bursts of 404s)")
+    p.add_argument("--docs", choices=tuple(DOCUMENT_SETS),
+                   help="Documentation set to use (skips the document-set menu)")
     return p.parse_args()
 
 
 def main():
     args = parse_args()
+    interactive = not (args.check or args.download_all or args.version)
+    selected_docs = args.docs or (choose_document_set() if interactive else DEFAULT_DOCS)
+    if selected_docs is None:
+        return
+    configure_document_set(selected_docs)
+
     config = load_config()
 
     fmt = args.fmt or config["format"]
-    output_dir = Path(os.path.expanduser(args.output or config["output_dir"]))
+    output_root = Path(os.path.expanduser(args.output or config["output_dir"]))
+    output_dir = output_root / DOCUMENT_SETS[DOCS]["path"]
     version_filter = args.version
 
     RUN.begin(output_dir, "check" if args.check
               else "all" if args.download_all else "menu")
 
-    console.rule("[bold]RHOAI Documentation Downloader[/bold]")
+    console.rule(f"[bold]{DOCUMENT_SETS[DOCS]['title']} Documentation Downloader[/bold]")
 
     # Loaded before discovery: it carries the cached version list
     manifest = load_manifest(output_dir)
@@ -2882,7 +2947,6 @@ def main():
         latest = None
         versions_to_show = [version_filter]
         console.print(f"  Version: [bold green]{version_filter}[/bold green]")
-    interactive = not (args.check or args.download_all or version_filter)
     catalog = Catalog(manifest, output_dir, config, args, fmt, only=version_filter)
 
     if interactive:

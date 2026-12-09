@@ -55,6 +55,8 @@ built-in defaults.
 
 ```bash
 python3 rhoai_docs.py                     # interactive browser (default)
+python3 rhoai_docs.py --docs RHOAI         # use OpenShift AI Self-Managed
+python3 rhoai_docs.py --docs RHAIIS        # use Red Hat AI Inference Server
 python3 rhoai_docs.py --check             # show what changed, download nothing
 python3 rhoai_docs.py --all               # fetch everything missing or updated
 python3 rhoai_docs.py --version 3.5       # work on one version only
@@ -63,6 +65,10 @@ python3 rhoai_docs.py --output ~/my-docs  # override the output directory
 ```
 
 Run `--help` for the full list.
+
+When run without `--docs`, the interactive browser first asks which Red Hat
+documentation set to use. The selected set controls version discovery, chapter
+links, categories, and download URLs for that run.
 
 ## Configuration
 
@@ -78,12 +84,20 @@ Settings resolve most-specific first: a CLI flag beats the yaml, which beats
 the `DEFAULT_*` constants in the script (those apply only if the yaml is
 missing or omits a key).
 
+The configured `output_dir` is the root directory. Downloads are stored below
+the selected document-set path, for example
+`~/rhoai-docs/red_hat_ai_inference/3.5/`.
+
 ## What you get
 
 ```
 ~/rhoai-docs/
-├── manifest.json            # hashes, sizes, publication dates, history
-└── 3.5/
+├── red_hat_openshift_ai_self-managed/
+│   ├── manifest.json
+│   └── 3.5/                 # when RHOAI is selected
+├── red_hat_ai_inference/
+│   ├── manifest.json
+│   └── 3.5/                 # when RHAIIS is selected
     ├── _INDEX.md            # the docs page's own category tree
     ├── _CHANGELOG.md        # append-only: what changed, and when
     ├── release_notes.pdf
