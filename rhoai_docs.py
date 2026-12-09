@@ -63,7 +63,13 @@ MANIFEST_LOCK = threading.Lock()
 # Constants
 # ---------------------------------------------------------------------------
 
-BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed"
+#DOCS="RHOAI"
+DOCS="RHAIIS"
+
+if DOCS == "RHOAI":
+    BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed"
+elif DOCS == "RHAIIS":
+    BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_ai_inference"
 
 # The landing page is the site's least reliable URL: 0.4 s on a good day,
 # 27 s or a 503 on a bad one. Short limit once there is a cached list to
@@ -87,11 +93,17 @@ DEFAULT_FORMAT = "pdf"
 # it still re-checks before anything is downloaded. 0 disables the skip.
 DEFAULT_RECHECK_HOURS = 1
 
-CATEGORY_ORDER = [
-    "What's New", "Early Access", "Install", "Get started", "Plan",
-    "Administer", "Develop", "Train", "Evaluate", "Maintain Safety",
-    "Monitor", "Deploy",
-]
+if DOCS == "RHOAI":
+    CATEGORY_ORDER = [
+        "What's New", "Early Access", "Install", "Get started", "Plan",
+        "Administer", "Develop", "Train", "Evaluate", "Maintain Safety",
+        "Monitor", "Deploy",
+    ]
+elif DOCS == "RHAIIS":
+    CATEGORY_ORDER = [
+        "What's New", "Early Access", "Install", "Get started", "Plan",
+        "Inference Operations", "Distributed Inference Operations", "Related Products", "Additional Resources",
+    ]
 
 TUI_STYLE = Style([
     ("qmark",        "fg:#00aaff bold"),
@@ -703,7 +715,11 @@ def discover_from_landing(timeout: int = DISCOVERY_TIMEOUT) -> tuple[str, list[s
         raise
     HEALTH.record(resp.status_code)
     resp.raise_for_status()
-    m = re.search(r"/red_hat_openshift_ai_self-managed/([^/]+)", resp.url)
+    if DOCS == "RHOAI":
+        m = re.search(r"/red_hat_openshift_ai_self-managed/([^/]+)", resp.url)
+    elif DOCS == "RHAIIS":
+        m = re.search(r"/red_hat_ai_inference/([^/]+)", resp.url)
+    
     if not m:
         raise RuntimeError(f"Could not extract version from redirect URL: {resp.url}")
     PAGE_CACHE[resp.url] = resp.text
@@ -937,9 +953,14 @@ def discover_chapters(version: str) -> list[dict]:
     html = PAGE_CACHE.pop(url, None) or get_html(url)
     soup = BeautifulSoup(html, "html.parser")
 
-    link_pattern = re.compile(
-        rf"/documentation/red_hat_openshift_ai_self-managed/{re.escape(version)}/html/([^/\"' ]+)"
-    )
+    if DOCS == "RHOAI":
+        link_pattern = re.compile(
+            rf"/documentation/red_hat_openshift_ai_self-managed/{re.escape(version)}/html/([^/\"' ]+)"
+        )
+    elif DOCS == "RHAIIS":
+        link_pattern = re.compile(
+            rf"/documentation/red_hat_ai_inference/{re.escape(version)}/html/([^/\"' ]+)"
+        )
 
     category_map: dict[str, str] = {}
     for section in soup.find_all(["section", "div", "article"]):
