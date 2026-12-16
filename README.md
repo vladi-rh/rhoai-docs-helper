@@ -3,7 +3,7 @@
 Downloads Red Hat OpenShift AI Self-Managed documentation from docs.redhat.com
 for offline use, and keeps it current.
 
-<img width="1192" height="295" alt="image" src="https://github.com/user-attachments/assets/c098ff8d-596c-4a3f-8e1e-58070b341512" />
+<img width="1160" height="243" alt="image" src="https://github.com/user-attachments/assets/42effcfa-0d82-4648-a5e4-4ff399d2b6d6" />
 
 
 ## Install
