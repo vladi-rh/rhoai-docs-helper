@@ -34,8 +34,10 @@ import subprocess
 import sys
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urljoin
 
 try:
     import requests
@@ -63,7 +65,11 @@ MANIFEST_LOCK = threading.Lock()
 # Constants
 # ---------------------------------------------------------------------------
 
-BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed"
+# Red Hat renamed the product slug from red_hat_openshift_ai_self-managed to
+# red_hat_openshift_ai; old URLs 301 here, but page links only use the new one.
+BASE_URL = "https://docs.redhat.com/en/documentation/red_hat_openshift_ai"
+# Matches either slug in links and redirect targets
+PRODUCT_SLUG_RE = r"red_hat_openshift_ai(?:_self-managed)?"
 
 # The landing page is the site's least reliable URL: 0.4 s on a good day,
 # 27 s or a 503 on a bad one. Short limit once there is a cached list to
@@ -134,6 +140,23 @@ RUNLOG_FILENAME = "runs.log"
 
 # The guide whose text names the current z-stream release
 RELEASE_NOTES_SLUG = "release_notes"
+
+# From 3.6 on, docs.redhat.com dropped per-guide PDF/html-single downloads.
+# A version page now links hundreds of short topic pages, and the only
+# downloads are one PDF per category, listed on a download_pdf-* page and
+# served at <version>/pdfs/rhoai-<category>-<x-y>-pdf.pdf. Those PDFs are the
+# "chapters" for such versions; their slug is the file stem.
+CATEGORY_PDF_SLUG_RE = re.compile(r"rhoai-[a-z0-9-]+-pdf")
+CATEGORY_PDF_CATEGORY = "Category PDFs"
+
+
+def is_category_pdf(slug: str) -> bool:
+    return CATEGORY_PDF_SLUG_RE.fullmatch(slug) is not None
+
+
+def release_notes_slugs(version: str) -> set[str]:
+    """Release-notes slug under either layout: guide (≤3.5) or category PDF (3.6+)."""
+    return {RELEASE_NOTES_SLUG, f"rhoai-whats-new-{version.replace('.', '-')}-pdf"}
 
 # Manifest slot for the cached list of published versions
 VERSIONS_KEY = "_versions"
@@ -490,12 +513,47 @@ def probe_upstream(url: str, timeout: int = 20) -> dict:
         return blank
 
 
+def probe_upstream_head(url: str, timeout: int = 20) -> dict:
+    """
+    Change probe for 3.6+ category PDFs, which ignore Range (a ranged GET
+    returns the whole multi-MB file) and send no Content-Length. A HEAD gives
+    Last-Modified (shown as the date) and an ETag, which is stable across
+    requests and is the actual change signal. HEAD and GET negotiate the same
+    encoding, so the ETag matches the one recorded at download — weak (W/)
+    when the file is served gzipped, strong otherwise.
+
+    Returns {"doc_date", "size", "etag"}; size is always None.
+    """
+    blank = {"doc_date": None, "size": None, "etag": None}
+    try:
+        resp = SESSION.head(url, timeout=timeout, allow_redirects=True)
+        HEALTH.record(resp.status_code)
+        if resp.status_code != 200:
+            return blank
+        return {"doc_date": http_date(resp.headers.get("Last-Modified")),
+                "size": None,
+                "etag": resp.headers.get("ETag")}
+    except requests.RequestException:
+        HEALTH.record(None)
+        return blank
+
+
 def pdf_date_from_file(path: Path) -> Optional[str]:
     """Same date extraction as probe_upstream, but from a local file — no request."""
     try:
         with open(path, "rb") as f:
             return extract_pdf_date(f.read(8192).decode("latin-1", errors="replace"))
     except OSError:
+        return None
+
+
+def http_date(value: Optional[str]) -> Optional[str]:
+    """'Wed, 16 Dec 2026 10:54:51 GMT' → '2026-12-16', or None."""
+    if not value:
+        return None
+    try:
+        return parsedate_to_datetime(value).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
         return None
 
 
@@ -600,8 +658,12 @@ def download_binary(url: str, dest: Path, timeout: int = 120,
 
     declared = resp.headers.get("Content-Length")
     total = int(declared) if declared and declared.isdigit() else None
+    # Some files (3.6+ category PDFs among them) come gzip-encoded: then
+    # Content-Length counts compressed bytes while iter_content yields
+    # decompressed ones, so the two can't be compared directly.
+    encoded = resp.headers.get("Content-Encoding", "identity").lower() != "identity"
     if on_start:
-        on_start(total)
+        on_start(None if encoded else total)
 
     hasher = hashlib.sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -616,8 +678,10 @@ def download_binary(url: str, dest: Path, timeout: int = 120,
                 if on_progress:
                     on_progress(written)
 
-        if total is not None and written != total:
-            raise IOError(f"truncated: got {written} of {total} bytes")
+        # Bytes off the wire: equals written unless the body was encoded
+        received = resp.raw.tell() if encoded else written
+        if total is not None and received != total:
+            raise IOError(f"truncated: got {received} of {total} bytes")
         if dest.suffix == ".pdf" and not looks_like_pdf(part):
             raise IOError("server returned a non-PDF body (soft-404 error page?)")
 
@@ -632,6 +696,7 @@ def download_binary(url: str, dest: Path, timeout: int = 120,
         "sha256": hasher.hexdigest(),
         "size": written,
         "etag": resp.headers.get("ETag"),
+        "last_modified": resp.headers.get("Last-Modified"),
         "archived": archived,
     }
 
@@ -703,7 +768,7 @@ def discover_from_landing(timeout: int = DISCOVERY_TIMEOUT) -> tuple[str, list[s
         raise
     HEALTH.record(resp.status_code)
     resp.raise_for_status()
-    m = re.search(r"/red_hat_openshift_ai_self-managed/([^/]+)", resp.url)
+    m = re.search(rf"/{PRODUCT_SLUG_RE}/([^/]+)", resp.url)
     if not m:
         raise RuntimeError(f"Could not extract version from redirect URL: {resp.url}")
     PAGE_CACHE[resp.url] = resp.text
@@ -938,7 +1003,7 @@ def discover_chapters(version: str) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
 
     link_pattern = re.compile(
-        rf"/documentation/red_hat_openshift_ai_self-managed/{re.escape(version)}/html/([^/\"' ]+)"
+        rf"/documentation/{PRODUCT_SLUG_RE}/{re.escape(version)}/html/([^/\"' ]+)"
     )
 
     category_map: dict[str, str] = {}
@@ -967,12 +1032,48 @@ def discover_chapters(version: str) -> list[dict]:
         title = a.get_text(strip=True) or slug.replace("_", " ").title()
         chapters.append({"slug": slug, "title": title,
                          "category": category_map.get(slug, "Other")})
+    if not chapters:
+        chapters = discover_category_pdfs(version, soup, url)
+    return chapters
+
+
+def discover_category_pdfs(version: str, soup: BeautifulSoup,
+                           page_url: str) -> list[dict]:
+    """
+    3.6+ layout: follow the version page's download_pdf-* link and list the
+    per-category PDFs it offers. Returns [] if the page has no such link.
+    """
+    link_re = re.compile(
+        rf"/{PRODUCT_SLUG_RE}/{re.escape(version)}/(download_pdf-[^/\"'# ?]+)")
+    link = next((a["href"] for a in soup.find_all("a", href=True)
+                 if link_re.search(a["href"])), None)
+    if not link:
+        return []
+    pdf_page = f"{BASE_URL}/{version}/{link_re.search(link).group(1)}"
+    pdf_soup = BeautifulSoup(get_html(pdf_page), "html.parser")
+
+    chapters = []
+    seen: set[str] = set()
+    for a in pdf_soup.find_all("a", href=True):
+        m = re.search(r"/pdfs/([^/]+)\.pdf$", urljoin(pdf_page, a["href"]))
+        if not m or not is_category_pdf(m.group(1)) or m.group(1) in seen:
+            continue
+        slug = m.group(1)
+        seen.add(slug)
+        title = re.sub(r"^Red Hat OpenShift AI\s+", "",
+                       a.get_text(" ", strip=True)) or slug
+        chapters.append({"slug": slug, "title": title,
+                         "category": CATEGORY_PDF_CATEGORY})
     return chapters
 
 
 def build_urls(version: str, slug: str, fmt: str) -> list[dict]:
     entries = []
     base = f"{BASE_URL}/{version}"
+    if is_category_pdf(slug):
+        # Only a PDF exists for these, whatever the configured format
+        return [{"label": "PDF", "url": f"{base}/pdfs/{slug}.pdf",
+                 "filename": f"{slug}.pdf"}]
     if fmt in ("pdf", "both"):
         entries.append({"label": "PDF",
                         "url": f"{base}/pdf/{slug}/{slug}.pdf",
@@ -1100,7 +1201,9 @@ def enrich_with_upstream(chapters: list[dict], statuses: dict,
 
     def probe_one(ch: dict) -> tuple[str, dict]:
         slug = ch["slug"]
-        url = f"{BASE_URL}/{version}/pdf/{slug}/{slug}.pdf"
+        url = build_urls(version, slug, "pdf")[0]["url"]
+        if is_category_pdf(slug):
+            return slug, probe_upstream_head(url)
         return slug, probe_upstream(url)
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1118,7 +1221,15 @@ def enrich_with_upstream(chapters: list[dict], statuses: dict,
                 s["upstream_size"] = up["size"]
 
                 # 'ok' implies a manifest entry exists, so read it directly
-                if s["status"] == "ok":
+                if s["status"] == "ok" and is_category_pdf(slug):
+                    # Last-Modified moves on every site rebuild; only the
+                    # ETag says the content itself changed
+                    if (up.get("etag") and recorded.get("upstream_etag")
+                            and up["etag"] != recorded["upstream_etag"]):
+                        s["status"] = "changed"
+                        s["change_reason"] = "content"
+                        any_changed = True
+                elif s["status"] == "ok":
                     date_moved = (up["doc_date"] is not None
                                   and recorded["doc_date"] is not None
                                   and up["doc_date"] != recorded["doc_date"])
@@ -1179,15 +1290,21 @@ def detect_zstream(version: str) -> Optional[str]:
     is not possible. Callers should only invoke this when the release notes
     actually changed — the z-stream cannot move without them moving.
     """
-    url = f"{BASE_URL}/{version}/html/{RELEASE_NOTES_SLUG}/index"
-    try:
-        html = get_html(url, timeout=60)
-    except requests.RequestException:
-        return None
-    found = re.findall(rf"{re.escape(version)}\.(\d+)", html)
-    if not found:
-        return None
-    return f"{version}.{max(int(z) for z in found)}"
+    candidates = [
+        f"{BASE_URL}/{version}/html/{RELEASE_NOTES_SLUG}/index",
+        # 3.6+ topic layout
+        f"{BASE_URL}/{version}/whats_new-red_hat_openshift_ai_"
+        f"{version.replace('.', '_')}_release_notes",
+    ]
+    for url in candidates:
+        try:
+            html = get_html(url, timeout=60)
+        except requests.RequestException:
+            continue
+        found = re.findall(rf"{re.escape(version)}\.(\d+)", html)
+        if found:
+            return f"{version}.{max(int(z) for z in found)}"
+    return None
 
 
 def snapshot_structure(chapters: list[dict]) -> dict:
@@ -1619,7 +1736,9 @@ def run_downloads(to_download: list[tuple[dict, list[dict]]],
                 manifest[key] = {
                     "sha256": result["sha256"],
                     "upstream_size": result["size"],
-                    "doc_date": (pdf_date_from_file(entry["dest"])
+                    "doc_date": (http_date(result["last_modified"])
+                                 if is_category_pdf(ch["slug"])
+                                 else pdf_date_from_file(entry["dest"])
                                  if entry["label"] == "PDF" else None),
                     "downloaded_at": stamp,
                     "last_check": stamp,
@@ -1710,7 +1829,7 @@ def download_with_snapshot(to_download: list[tuple[dict, list[dict]]],
       4. Only then download.
     """
     release_notes_changing = any(
-        ch["slug"] == RELEASE_NOTES_SLUG
+        ch["slug"] in release_notes_slugs(version)
         and any(s["status"] in NEEDS_DOWNLOAD for s in st)
         for ch, st in to_download)
 
@@ -1726,7 +1845,8 @@ def download_with_snapshot(to_download: list[tuple[dict, list[dict]]],
     # Re-read after the download: the release notes on disk are now the new
     # ones, so this records the z-stream the directory actually holds.
     refresh_zstream(output_dir, version, manifest, events,
-                    release_notes_changed=RELEASE_NOTES_SLUG in downloaded)
+                    release_notes_changed=bool(release_notes_slugs(version)
+                                               & set(downloaded)))
     return downloaded
 
 
@@ -2468,6 +2588,13 @@ def tui_chapter_screen(version: str, chapters: list[dict],
             ))
 
     console.print(f"\n  [bold]Version {version}[/bold]\n", highlight=False)
+
+    # questionary crashes (AttributeError: pointed_at) on a list with nothing
+    # selectable — happens when the docs page layout changes under us.
+    if not chapters:
+        console.print(f"  [yellow]No guides found for v{version} — the docs "
+                      f"page layout may have changed.[/yellow]\n")
+        return "back", []
 
     question = questionary.checkbox(
         "Select chapters to download:",
